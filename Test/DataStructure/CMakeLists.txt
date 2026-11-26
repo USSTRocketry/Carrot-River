@@ -1,6 +1,9 @@
 target_sources(${TEST_RUNNER}
  PRIVATE
- TestStateMachine.cpp
+ TestNodeMachine.cpp
+ TestDynamicStateMachine.cpp
  TestCircularBuffer.cpp
+ TestRingWindow.cpp
+ TestPacketQueue.cpp
  TestCachedBuffer.cpp
 )

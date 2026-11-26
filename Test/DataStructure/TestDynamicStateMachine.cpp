@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
-#include "StateMachine.h"
+#include <string>
+#include "DynamicStateMachine.h"
 
 using namespace testing;
 using ::testing::NiceMock;

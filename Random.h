@@ -1,15 +1,18 @@
 #pragma once
 
 #include <concepts>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <random>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace ra
 {
 /**
- * @brief Singleton class for generating random values.
+ * @brief Random value generator. Create one per use; each has its own engine.
  *
  * Provides random numbers, vectors, bytes, and strings with customizable ranges
  * or character sets. Includes predefined character sets via RNG::CharSet.
@@ -33,11 +36,16 @@ public:
         static inline const std::string Special      = "!@#$%^&*()-_=+[]{}|;:',.<>/?~`";
     };
 
-    static RNG& Instance()
-    {
-        static RNG Inst;
-        return Inst;
-    }
+    /**
+     * @brief Seeded from the system's entropy source, so every run differs.
+     */
+    RNG() : Engine(std::random_device {}()) {}
+    /**
+     * @brief Seeded by the caller: equal seeds give equal sequences. Use this where there is
+     * no entropy source (embedded targets) or a run has to be repeatable.
+     */
+    explicit RNG(uint32_t Seed) : Engine(Seed) {}
+
     /**
      * @brief Generate a single random value in [Min, Max].
      */
@@ -113,13 +121,6 @@ public:
 
         return Result;
     }
-
-private:
-    RNG() : Engine(std::random_device {}()) {}
-    RNG(const RNG&)            = delete;
-    RNG(RNG&&)                 = delete;
-    RNG& operator=(const RNG&) = delete;
-    RNG& operator=(RNG&&)      = delete;
 
 private:
     std::mt19937 Engine;

@@ -2,7 +2,9 @@
 
 #include <cstdint>
 #include <array>
+#include <functional>
 #include <optional>
+#include <type_traits>
 #include <utility>
 
 namespace ra::bricks
@@ -91,13 +93,69 @@ public:
 
         return {m_Buffer[m_Head]};
     }
+    /**
+     * @brief Provides a read-only reference to the next item in the buffer without removing it.
+     *
+     * Same as the non-const Peek(), for a buffer that must not be modified.
+     *
+     * @return Reference to the next available item, or std::nullopt if empty.
+     */
+    std::optional<std::reference_wrapper<const T>> Peek() const
+    {
+        if (m_Size == 0) { return std::nullopt; }
+
+        return {std::cref(m_Buffer[m_Head])};
+    }
+    /**
+     * @brief Drops the oldest item without returning it.
+     *
+     * Unlike Dequeue() this does not move or copy the item out, which matters for a large T.
+     * The slot is not cleared; it keeps its old value until it is written again.
+     *
+     * @return true if an item was dropped, false if the buffer is empty.
+     */
+    bool Discard()
+    {
+        if (m_Size == 0) { return false; }
+
+        m_Head = Advance(m_Head);
+        --m_Size;
+
+        return true;
+    }
 
     /**
-     * @brief Gets the number of elements currently stored in the buffer.
+     * @brief Gives access to an item by its age in the buffer.
      *
-     * @return The current element count.
+     * Index 0 is the oldest item, the one Peek() returns; Size() - 1 is the newest.
+     * The item can be read and written through the reference.
+     *
+     * @param Index Positions after the oldest item. Must be less than Size(): this is not checked.
+     * @return Reference to the item.
+     *
+     * @note The reference remains valid until the item is removed, like the one from Peek().
      */
-    uint32_t Empty() const { return m_Size == 0; }
+    T& operator[](uint32_t Index) { return m_Buffer[Advance(m_Head, Index)]; }
+    /**
+     * @brief Gives read-only access to an item by its age in the buffer.
+     *
+     * @param Index Positions after the oldest item. Must be less than Size(): this is not checked.
+     * @return Reference to the item.
+     */
+    const T& operator[](uint32_t Index) const { return m_Buffer[Advance(m_Head, Index)]; }
+
+    /**
+     * @brief Tells whether the buffer holds no elements.
+     *
+     * @return true if the buffer is empty.
+     */
+    bool Empty() const { return m_Size == 0; }
+    /**
+     * @brief Tells whether the buffer holds as many elements as it can.
+     *
+     * @return true if the next Queue() would fail.
+     */
+    bool Full() const { return m_Size == BuffSize; }
     /**
      * @brief Gets the number of elements currently stored in the buffer.
      *
@@ -155,7 +213,7 @@ public:
     bool operator==(const CircularBuffer& Other) const { return m_Buffer == Other.m_Buffer; }
 
 protected:
-    uint32_t Advance(uint32_t Pos, uint32_t Amount = 1) { return (Pos + Amount) % BuffSize; }
+    uint32_t Advance(uint32_t Pos, uint32_t Amount = 1) const { return (Pos + Amount) % BuffSize; }
 
 private:
     std::array<T, BuffSize> m_Buffer;

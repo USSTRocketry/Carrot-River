@@ -40,10 +40,14 @@ public:
      */
     bool Store(std::span<const std::byte> Data)
     {
+        // nowhere to flush to: keep what fits, refuse the rest
+        if (m_Callback == nullptr && Data.size_bytes() > m_Buffer.size() - m_BufferOffset) { return false; }
+
         // if message larger than max size, write directly
         if (Data.size_bytes() > m_Buffer.size())
         {
-            if (!EmptyBufferCache()) { return false; }
+            // only once everything cached is out, or the entries would reach storage out of order
+            if (!EmptyBufferCache() || m_BufferOffset != 0) { return false; }
 
             return m_Callback(Data, m_CbArgs) == Data.size_bytes();
         }
@@ -51,7 +55,8 @@ public:
         const auto BufferSpace = m_Buffer.size() - m_BufferOffset;
         if (Data.size_bytes() > BufferSpace)
         {
-            if (!EmptyBufferCache()) { return false; }
+            // a short write may leave too little room even after a flush
+            if (!EmptyBufferCache() || Data.size_bytes() > m_Buffer.size() - m_BufferOffset) { return false; }
         }
 
         std::memcpy(m_Buffer.data() + m_BufferOffset, Data.data(), Data.size_bytes());
@@ -116,14 +121,15 @@ private:
     bool EmptyBufferCache()
     {
         if (m_BufferOffset == 0) { return true; }
+        if (m_Callback == nullptr) { return false; }
 
         const auto BytesWritten = m_Callback({m_Buffer.data(), m_BufferOffset}, m_CbArgs);
 
-        if (BytesWritten == 0) { return false; }
+        if (BytesWritten == 0 || BytesWritten > m_BufferOffset) { return false; }
         else {
-            // Shift the buffer forward
+            // Shift what is left to the front; the ranges overlap
             const auto BytesLeft = m_BufferOffset - BytesWritten;
-            std::memcpy(m_Buffer.data(), m_Buffer.data() + BytesWritten, BytesLeft);
+            std::memmove(m_Buffer.data(), m_Buffer.data() + BytesWritten, BytesLeft);
 
             m_BufferOffset = BytesLeft;
         }
