@@ -105,7 +105,7 @@ std::optional<Rooms> Door::On(const Knock&, Intruder& C)
 }
 std::optional<Rooms> Inside::On(const Knock&, Intruder&) { return Door {}; }
 
-// Nodes whose handlers take no context, for Settle()
+// A chain of nodes whose handlers take no context: each one would move on at once
 struct Step {};
 struct Counter
 {
@@ -135,30 +135,47 @@ std::optional<Chain> First::On(const Step&) { return Second {}; }
 std::optional<Chain> Second::On(const Step&) { return Third {}; }
 std::optional<Chain> Third::On(const Step&) { return std::nullopt; }
 
-struct Ping;
-struct Pong;
-using Cycle = std::variant<Ping, Pong>;
-struct Ping
+// Handlers that name their targets with To<>, or return void: a coin-operated gate
+struct Coin {};
+struct Push
 {
-    std::optional<Cycle> On(const Step&);
-    void OnEnter(Counter& K) { ++K.Enters; }
+    bool Hard = false;
 };
-struct Pong
-{
-    std::optional<Cycle> On(const Step&);
-    void OnEnter(Counter& K) { ++K.Enters; }
-};
-std::optional<Cycle> Ping::On(const Step&) { return Pong {}; }
-std::optional<Cycle> Pong::On(const Step&) { return Ping {}; }
+struct None {};
 
-struct Again;
-using Alone = std::variant<Again>;
-struct Again
+struct Closed;
+struct Open;
+struct Jammed;
+using Gate = std::variant<Closed, Open, Jammed>;
+using GateMachine = NodeMachine<None, Gate>;
+
+struct Closed
 {
-    std::optional<Alone> On(const Step&);
-    void OnEnter(Counter& K) { ++K.Enters; }
+    To<Gate, Open> On(const Coin&);
+    To<Gate, Open> On(const Push&); // pushing a closed gate does nothing
 };
-std::optional<Alone> Again::On(const Step&) { return Again {}; }
+struct Open
+{
+    int Coins = 0;
+    void On(const Coin&) { ++Coins; } // paid ahead: never moves
+    To<Gate, Closed, Jammed> On(const Push& P);
+};
+struct Jammed {};
+
+To<Gate, Open> Closed::On(const Coin&) { return Open {.Coins = 1}; }
+To<Gate, Open> Closed::On(const Push&) { return std::nullopt; }
+To<Gate, Closed, Jammed> Open::On(const Push& P)
+{
+    if (P.Hard) { return Jammed {}; }
+    return Closed {};
+}
+
+// To<> takes only the nodes it names, and std::nullopt
+static_assert(std::is_convertible_v<Open, To<Gate, Open>>);
+static_assert(std::is_convertible_v<std::nullopt_t, To<Gate, Open>>);
+static_assert(!std::is_convertible_v<Jammed, To<Gate, Open>>);
+static_assert(!std::is_convertible_v<Gate, To<Gate, Open>>);
+static_assert(std::is_convertible_v<Jammed, To<Gate, Closed, Jammed>>);
 
 TEST(NodeMachineTest, StartsInTheFirstNodeByDefault)
 {
@@ -282,37 +299,67 @@ TEST(NodeMachineTest, DispatchTakesOneStepOnly)
     EXPECT_EQ(M.Dispatch(Step {}, K), Outcome::Moved);
     EXPECT_TRUE(M.Is<Second>());
     EXPECT_EQ(K.Enters, 1);
-}
 
-TEST(NodeMachineTest, SettleFollowsTheChainUntilANodeStays)
-{
-    Counter K;
-    NodeMachine<Counter, Chain> M;
-    EXPECT_EQ(M.Settle(Step {}, K), Outcome::Moved);
-    EXPECT_TRUE(M.Is<Third>());
-    EXPECT_EQ(K.Enters, 2);
-
-    EXPECT_EQ(M.Settle(Step {}, K), Outcome::Stayed);
-    EXPECT_EQ(K.Enters, 2);
-}
-
-TEST(NodeMachineTest, SettleStopsACycleAfterOneStepPerNodeTypeAndStaysUsable)
-{
-    Counter K;
-    NodeMachine<Counter, Cycle> M;
-    EXPECT_EQ(M.Settle(Step {}, K), Outcome::Unsettled);
-    EXPECT_EQ(K.Enters, static_cast<int>(NodeMachine<Counter, Cycle>::MaxSteps));
-    EXPECT_TRUE(M.Is<Ping>());
-
+    // Each event moves it one node further, until a node stays
     EXPECT_EQ(M.Dispatch(Step {}, K), Outcome::Moved);
-    EXPECT_TRUE(M.Is<Pong>());
+    EXPECT_TRUE(M.Is<Third>());
+    EXPECT_EQ(M.Dispatch(Step {}, K), Outcome::Stayed);
+    EXPECT_EQ(K.Enters, 2);
 }
 
-TEST(NodeMachineTest, SettleStopsANodeThatKeepsReturningItself)
+TEST(NodeMachineTest, HandlerReturningToMovesToTheTargetItReturnsWithItsData)
 {
-    Counter K;
-    NodeMachine<Counter, Alone> M;
-    EXPECT_EQ(M.Settle(Step {}, K), Outcome::Unsettled);
-    EXPECT_EQ(K.Enters, 1);
+    None C;
+    GateMachine M;
+    EXPECT_EQ(M.Dispatch(Coin {}, C), Outcome::Moved);
+    ASSERT_TRUE(M.Is<Open>());
+    EXPECT_EQ(M.Get<Open>()->Coins, 1);
+
+    // Two targets: whichever the handler picks
+    EXPECT_EQ(M.Dispatch(Push {.Hard = true}, C), Outcome::Moved);
+    EXPECT_TRUE(M.Is<Jammed>());
+}
+
+TEST(NodeMachineTest, HandlerReturningToWithNothingStays)
+{
+    None C;
+    GateMachine M;
+    EXPECT_EQ(M.Dispatch(Push {}, C), Outcome::Stayed);
+    EXPECT_TRUE(M.Is<Closed>());
+}
+
+TEST(NodeMachineTest, HandlerReturningVoidStaysAndMayChangeItsOwnNodesData)
+{
+    None C;
+    GateMachine M {Open {.Coins = 1}};
+    EXPECT_EQ(M.Dispatch(Coin {}, C), Outcome::Stayed);
+    EXPECT_EQ(M.Dispatch(Coin {}, C), Outcome::Stayed);
+    ASSERT_TRUE(M.Is<Open>());
+    EXPECT_EQ(M.Get<Open>()->Coins, 3);
+
+    EXPECT_EQ(M.Dispatch(Push {}, C), Outcome::Moved);
+    EXPECT_TRUE(M.Is<Closed>());
+}
+
+TEST(NodeMachineTest, TransitionFromOutsideTakesATo)
+{
+    None C;
+    GateMachine M;
+    EXPECT_EQ(M.Transition(To<Gate, Open> {Open {.Coins = 5}}, C), Outcome::Moved);
+    ASSERT_TRUE(M.Is<Open>());
+    EXPECT_EQ(M.Get<Open>()->Coins, 5);
+
+    // A To<> holding no node leaves the machine where it is
+    EXPECT_EQ(M.Transition(To<Gate, Closed> {std::nullopt}, C), Outcome::Stayed);
+    EXPECT_TRUE(M.Is<Open>());
+}
+
+TEST(NodeMachineTest, TransitionWithAToRunsOnExitAndOnEnter)
+{
+    Calls C;
+    FlowMachine M;
+    EXPECT_EQ(M.Transition(To<Flow, Running> {Running {.Value = 2}}, C), Outcome::Moved);
+    EXPECT_EQ(M.Get<Running>()->Value, 2);
+    EXPECT_THAT(C.Log, ElementsAre("exit Idle", "enter Running"));
 }
 } // namespace ra::bricks::StateMachine::NodeMachineTests

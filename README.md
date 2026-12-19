@@ -15,14 +15,20 @@ Build the project with `build.py`
 `bricks::StateMachine::NodeMachine<Ctx, std::variant<Nodes...>>` (`DataStructure/StateMachine/NodeMachine.h`)
 is a state machine whose states are plain structs held in one `std::variant`, so nothing is allocated
 and each state holds only its own data. A state handles an event `E` with
-`std::optional<Variant> On(const E&, Ctx&)` (or without the `Ctx&`): `std::nullopt` stays, a returned
+`To<Variant, A, B> On(const E&, Ctx&)` (or without the `Ctx&`): `std::nullopt` stays, a returned
 state is moved to after the handler has returned, with the old state's `OnExit` and the new one's
-`OnEnter` run if they exist. A state without a handler for an event ignores it. `Ctx` is data shared by
-all states, such as configuration and outputs for the owner to act on.
+`OnEnter` run if they exist. The handler can only return the states it names (here `A` or `B`):
+any other does not compile, so the declarations show where each state can go on each event. A handler
+that never moves returns `void`; one that may go anywhere can return `std::optional<Variant>`. A state
+without a handler for an event ignores it. `Ctx` is data shared by all states, such as configuration
+and outputs for the owner to act on. `To<>` holds the same `std::optional<Variant>` a handler could
+return itself, so the check adds next to no code. Each machine usually names its sets of targets
+next to its variant, such as `using ToAOrB = To<Variant, A, B>;`, so handlers read `ToAOrB On(...)`.
 
-`Dispatch(E, Ctx)` makes one step. `Settle(E, Ctx)` hands the event to each new state until one stays,
-for events that only report the passing of time; it stops after one step per state type and returns
-`Outcome::Unsettled` if the states form a cycle. `Transition(State, Ctx)` moves from outside. A call made
+`Dispatch(E, Ctx)` hands the event to the current state and makes one step at most: the state it moves
+to does not see the event. The machine knows nothing about time: time reaches it as events, a clock
+tick or a timeout raised by the owner. `Transition(State, Ctx)` moves from outside; it also takes a
+`To<>`, so a function that picks the next state names its targets once for handlers and owner. A call made
 from inside the machine's own handlers, `OnEnter` or `OnExit` is refused (`Outcome::Refused`).
 `Is<T>()`, `Get<T>()` and `Current()` read the current state. Not thread safe: the owner serialises calls.
 
